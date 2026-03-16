@@ -695,7 +695,7 @@
 
     <!-- Vanilla JS Application Logic -->
     <script>
-        const API_KEY = "AIzaSyCNFBqoVqYrqKjmNS2DZKdXhmxkcqSVtoU"; // Insert Gemini API Key here if functional calls are needed
+        const API_KEY = "AIzaSyCNFBqoVqYrqKjmNS2DZKdXhmxkcqSVtoU";
 
         // --- Clock Logic ---
         let is24Hour = false;
@@ -753,41 +753,58 @@
             }).join('');
         }
 
-        // --- Gemini API Call Wrapper ---
+        // --- Gemini API Call Wrapper with Multi-Model Fallback ---
         async function callGeminiAPI(prompt, systemInstruction) {
-            const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=${API_KEY}`;
-            const maxRetries = 3;
-            let delay = 1000;
+            // Cuba model yang paling berkuasa dahulu, dan jika 404 (tidak wujud untuk API key), cuba model lain.
+            const models = ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-1.5-flash'];
+            let lastError = null;
 
-            for (let i = 0; i < maxRetries; i++) {
+            for (const model of models) {
+                const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${API_KEY}`;
+                
                 try {
-                    const response = await fetch(url, {
-                        method: "POST",
-                        headers: { "Content-Type": "application/json" },
-                        body: JSON.stringify({
-                            contents: [{ parts: [{ text: prompt }] }],
-                            systemInstruction: { parts: [{ text: systemInstruction }] }
-                        })
-                    });
+                    const maxRetries = 2;
+                    let delay = 1000;
                     
-                    if (response.status === 401 || response.status === 403) {
-                        throw new Error("401"); // Handle below
-                    }
+                    for (let i = 0; i < maxRetries; i++) {
+                        const response = await fetch(url, {
+                            method: "POST",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify({
+                                contents: [{ parts: [{ text: prompt }] }],
+                                systemInstruction: { parts: [{ text: systemInstruction }] }
+                            })
+                        });
+                        
+                        if (response.status === 401 || response.status === 403) {
+                            throw new Error("401"); // Masalah pengesahan / API Key
+                        }
 
-                    if (!response.ok) {
-                        const errData = await response.json().catch(() => ({}));
-                        console.error("API Error Response:", errData);
-                        throw new Error(`HTTP error! status: ${response.status}`);
+                        if (response.status === 404) {
+                            // Model tidak dijumpai, keluar dari loop cubaan semula & lompat ke model seterusnya
+                            lastError = new Error(`404 Not Found: ${model}`);
+                            break; 
+                        }
+
+                        if (!response.ok) {
+                            const errData = await response.text();
+                            console.error(`API Error (${model}):`, errData);
+                            if (i === maxRetries - 1) throw new Error(`HTTP error! status: ${response.status}`);
+                            await new Promise(res => setTimeout(res, delay));
+                            delay *= 2;
+                            continue;
+                        }
+                        
+                        const data = await response.json();
+                        return data.candidates?.[0]?.content?.parts?.[0]?.text || "No response generated.";
                     }
-                    const data = await response.json();
-                    return data.candidates?.[0]?.content?.parts?.[0]?.text || "No response generated.";
                 } catch (error) {
-                    if (error.message === "401") throw error; // Stop retries if invalid API key
-                    if (i === maxRetries - 1) throw error;
-                    await new Promise(res => setTimeout(res, delay));
-                    delay *= 2;
+                    if (error.message === "401") throw error; // Berhenti serta merta jika API Key ditolak
+                    lastError = error;
                 }
             }
+            
+            throw lastError || new Error("Failed to fetch from all models");
         }
 
         // --- Matchmaker Logic ---
@@ -821,7 +838,7 @@
                 if(err.message === "401") {
                     errorEl.innerText = "Maaf, API Key tidak valid. Sila periksa tetapan API Key anda.";
                 } else {
-                    errorEl.innerText = "Oops! Our AI advisor is currently taking a break. Please try again later. (Error: " + err.message + ")";
+                    errorEl.innerText = "Oops! Our AI advisor is currently taking a break. Please try again later. (" + err.message + ")";
                 }
                 errorEl.classList.remove('hidden');
             } finally {
